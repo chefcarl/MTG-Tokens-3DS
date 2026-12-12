@@ -1,0 +1,129 @@
+name: Build CIA
+
+# Runs on every push to main/master, every Monday (to pick up new sets' tokens),
+# or by hand from the Actions tab.
+# The token LIST (names, rules text, image addresses) and deck lists are built here
+# and packed into the app. No card art is downloaded or published: the app fetches
+# each token's image from Scryfall on the 3DS itself.
+on:
+  push:
+    branches: [main, master]
+  schedule:
+    - cron: "17 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to publish releases
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Put files into folders (handles a flat upload)
+        run: |
+          mkdir -p source meta tests tools decks .github/workflows
+          # a loose file only replaces the folder copy if the folder copy is missing
+          place() { dest="$1"; shift; for f in "$@"; do if [ -f "$f" ] && [ ! -f "$dest/$f" ]; then mv "$f" "$dest/"; fi; done; }
+          place source main.c tokens.c tokens.h download.c download.h
+          place meta app.rsf audio.wav banner.png icon.png
+          place tests test_tokens.c
+          place tools build_tokens.py serve_cia.py
+          place decks HOW_TO.md
+          place .github/workflows build.yml
+          # loose decklists (any other .txt at the top level)
+          for f in *.txt; do [ -f "$f" ] && [ ! -f "decks/$f" ] && mv "$f" decks/ || true; done
+          ls -R source meta tests
+
+      - name: Run token tests
+        run: gcc -O2 -Wall -Isource source/tokens.c tests/test_tokens.c -o /tmp/test && /tmp/test
+
+      - name: Build the token list and deck lists (from Scryfall)
+        run: |
+          pip install --quiet requests
+          mkdir -p romfs
+          python3 tools/build_tokens.py --out romfs
+          wc -l romfs/*.tsv
+
+      - name: Get stb_image (JPEG decoder) and the certificate list for HTTPS
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/nothings/stb/master/stb_image.h -o source/stb_image.h
+          curl -sSfL https://curl.se/ca/cacert.pem -o romfs/cacert.pem
+          ls -la source/stb_image.h romfs/cacert.pem
+
+      - name: Build .3dsx / .elf / .smdh (devkitARM)
+        run: |
+          docker run --rm -v "$PWD":/src -w /src devkitpro/devkitarm:latest bash -c '
+            set -e
+            export PATH="$DEVKITPRO/tools/bin:$PATH"
+            dkp-pacman -Sy --noconfirm --needed 3ds-curl 3ds-mbedtls 3ds-zlib
+            make
+          '
+          sudo chown -R "$(id -u):$(id -g)" .
+
+      - name: Get makerom and bannertool
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          mkdir -p /tmp/tools && cd /tmp/tools
+          # makerom: newest makerom-* release from Project_CTR (Linux x86_64 build)
+          TAG=$(gh release list --repo 3DSGuy/Project_CTR --limit 40 --json tagName -q '.[].tagName' | grep '^makerom' | head -1)
+          echo "makerom release: $TAG"
+          gh release download "$TAG" --repo 3DSGuy/Project_CTR --pattern '*ubuntu*x86_64*' -O makerom.zip
+          unzip -o -q makerom.zip -d makerom
+          # bannertool: maintained fork with Linux builds
+          gh release download --repo Epicpkmn11/bannertool --pattern 'bannertool.zip' -O bannertool.zip
+          unzip -o -q bannertool.zip -d bannertool
+          MR=$(find makerom -type f -name makerom | head -1)
+          BT=$(find bannertool -type f -path '*linux*x86_64*' -name bannertool | head -1)
+          chmod +x "$MR" "$BT"
+          ln -sf "$PWD/$MR" /usr/local/bin/makerom 2>/dev/null || sudo ln -sf "$PWD/$MR" /usr/local/bin/makerom
+          ln -sf "$PWD/$BT" /usr/local/bin/bannertool 2>/dev/null || sudo ln -sf "$PWD/$BT" /usr/local/bin/bannertool
+          makerom -version || true
+
+      - name: Build CIA
+        run: |
+          mkdir -p out
+          bannertool makebanner -i meta/banner.png -a meta/audio.wav -o out/banner.bnr
+          makerom -f cia -o out/MTGTokens.cia -elf mtgtokens.elf -rsf meta/app.rsf \
+            -icon mtgtokens.smdh -banner out/banner.bnr -exefslogo -target t -DAPP_ROMFS=romfs
+          cp mtgtokens.3dsx out/
+
+      - name: Make FBI QR code (always points at the newest release)
+        run: |
+          pip install --quiet "qrcode[pil]"
+          python3 - <<EOF
+          import qrcode
+          url = "https://github.com/${{ github.repository }}/releases/latest/download/MTGTokens.cia"
+          qrcode.make(url, border=2).save("out/fbi_qr.png")
+          print(url)
+          EOF
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          REPO="${{ github.repository }}"
+          cat > notes.md <<EOF
+          Scan with **FBI → Remote Install → Scan QR Code** to install:
+
+          ![FBI QR code](https://github.com/$REPO/releases/download/build-${{ github.run_number }}/fbi_qr.png)
+
+          The token list and your deck lists are built in. Card art downloads from Scryfall
+          the first time each token is shown (or use "Download art" in the menu), and is
+          saved in \`sdmc:/3ds/mtgtokens/img\`.
+
+          Or put \`mtgtokens.3dsx\` in \`sdmc:/3ds/mtgtokens/\` and open it from the Homebrew Launcher.
+          Built from ${{ github.sha }}.
+          EOF
+          gh release create "build-${{ github.run_number }}" \
+            out/MTGTokens.cia out/mtgtokens.3dsx out/fbi_qr.png \
+            --title "MTG Tokens build ${{ github.run_number }}" \
+            --notes-file notes.md --latest
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MTGTokens
+          path: out/
