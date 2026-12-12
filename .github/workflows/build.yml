@@ -46,18 +46,16 @@ jobs:
           python3 tools/build_tokens.py --out romfs
           wc -l romfs/*.tsv
 
-      - name: Get stb_image (JPEG decoder) and the certificate list for HTTPS
+      - name: Get stb_image (JPEG decoder)
         run: |
           curl -sSfL https://raw.githubusercontent.com/nothings/stb/master/stb_image.h -o source/stb_image.h
-          curl -sSfL https://curl.se/ca/cacert.pem -o romfs/cacert.pem
-          ls -la source/stb_image.h romfs/cacert.pem
+          ls -la source/stb_image.h
 
       - name: Build .3dsx / .elf / .smdh (devkitARM)
         run: |
           docker run --rm -v "$PWD":/src -w /src devkitpro/devkitarm:latest bash -c '
             set -e
             export PATH="$DEVKITPRO/tools/bin:$PATH"
-            dkp-pacman -Sy --noconfirm --needed 3ds-curl 3ds-mbedtls 3ds-zlib
             make
           '
           sudo chown -R "$(id -u):$(id -g)" .
@@ -122,6 +120,11 @@ jobs:
             out/MTGTokens.cia out/mtgtokens.3dsx out/fbi_qr.png \
             --title "MTG Tokens build ${{ github.run_number }}" \
             --notes-file notes.md --latest
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MTGTokens
+          path: out/
 
       - uses: actions/upload-artifact@v4
         with:
