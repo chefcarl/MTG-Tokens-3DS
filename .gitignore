@@ -1,0 +1,9 @@
+build/
+*.elf
+*.3dsx
+*.smdh
+*.cia
+# built by the GitHub workflow
+romfs/
+source/stb_image.h
+cia_qr.png

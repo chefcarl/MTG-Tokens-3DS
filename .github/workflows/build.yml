@@ -26,15 +26,18 @@ jobs:
           mkdir -p source meta tests tools decks .github/workflows
           # a loose file only replaces the folder copy if the folder copy is missing
           place() { dest="$1"; shift; for f in "$@"; do if [ -f "$f" ] && [ ! -f "$dest/$f" ]; then mv "$f" "$dest/"; fi; done; }
-          place source main.c tokens.c tokens.h download.c download.h
+          place source main.c tokens.c tokens.h download.c download.h dice.c dice.h hw.c hw.h hw_templates.h sound.c sound.h
           place meta app.rsf audio.wav banner.png icon.png
+          # loose sound effects (any other .wav at the top level)
+          mkdir -p sfx
+          for f in *.wav; do [ -f "$f" ] && [ ! -f "sfx/$f" ] && mv "$f" sfx/ || true; done
           place tests test_tokens.c
           place tools build_tokens.py serve_cia.py
           place decks HOW_TO.md
           place .github/workflows build.yml
           # loose decklists (any other .txt at the top level)
           for f in *.txt; do [ -f "$f" ] && [ ! -f "decks/$f" ] && mv "$f" decks/ || true; done
-          ls -R source meta tests
+          ls -R source meta tests sfx
 
       - name: Run token tests
         run: gcc -O2 -Wall -Isource source/tokens.c tests/test_tokens.c -o /tmp/test && /tmp/test
@@ -120,11 +123,6 @@ jobs:
             out/MTGTokens.cia out/mtgtokens.3dsx out/fbi_qr.png \
             --title "MTG Tokens build ${{ github.run_number }}" \
             --notes-file notes.md --latest
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: MTGTokens
-          path: out/
 
       - uses: actions/upload-artifact@v4
         with:

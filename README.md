@@ -35,34 +35,43 @@ downloaded from Scryfall on the 3DS:
   with its name, type, rules text and P/T. Everything else works the same.
 - **Download art** in the token menu (or ZR) downloads every token in the list at
   once: pick a deck first to get just that deck's tokens. Tap again to stop.
+- **Choosing art**: most tokens have several printings. Highlight a token in the
+  menu and press X to see them all, with small previews (about 15 KB each, never
+  saved). Press A on the one you like: only that art is downloaded, and the app
+  remembers your choice (`sdmc:/3ds/mtgtokens/art.tsv`).
 
 Nothing is republished: the GitHub repo holds no card art, and each 3DS fetches the
 images straight from Scryfall.
 
 ## How to hold it
 
-Hold the console sideways, like a book. By default the touch screen is on the
-right (the console turned counter-clockwise). Press SELECT in card view, or use
-**Flip screens** in the menu, to put the touch screen on the left. The D-pad is
-remapped so "up" is always up from where you're looking.
+Hold the console sideways, like a book, with the touch screen on the right (the
+console turned counter-clockwise). The D-pad and circle pad are remapped so "up" is
+always up from where you're looking.
 
 ## Controls
 
 One token type is in play at a time. Choosing a different token in the menu replaces
-it (copies, taps and counters start over).
+it (copies, taps and counters start over). Copies stack into a pile: with more than
+one, the cards underneath peek out around the top card.
 
-**Card view** (the token fills the touch screen)
+**Card view** (the token fills the touch screen, above the grey bar)
 
 | Button | Action |
 |---|---|
-| D-pad left (or A, or touch the card) | tap one copy: it slides onto the top screen, full size, turned 45° to the left. Tokens that sacrifice themselves (see below) are used up instead |
-| D-pad right (or Y) | untap one copy: it slides back from the top screen and straightens out |
-| D-pad up | add a copy to the untapped pile; it's summoned in (see below) |
-| D-pad down | remove a copy from the untapped pile |
+| D-pad left, A, touch the card, or swipe toward the top screen | tap one copy: it slides onto the top screen, turned 45° to the left |
+| D-pad right, Y, or swipe back the other way | untap one copy: it slides back |
+| D-pad up, or swipe up | add a copy; it's summoned in |
+| D-pad down, or swipe down | remove an untapped copy (it dies). Treasure, Clue, Food and other tokens that sacrifice themselves are tapped and used up instead |
+| Circle pad down | remove a tapped copy (it dies on the top screen) |
 | X | untap everything; the tapped cards slide back together |
-| ZR / ZL (New 3DS) | add a +1/+1 / -1/-1 counter (applies to every copy) |
+| R / ZR | add / remove a +1/+1 counter (creatures; applies to every copy). A green "+2/+2" box appears above the P/T |
+| SELECT | dice on/off: counters become 3D d6s on the card, and a d20 on each screen counts the copies in that pile |
 | B or START, or touch the bar under the card | open the token menu |
-| SELECT | flip screens for left-handed play |
+
+A short swipe springs back and does nothing. In dice mode the dice take the token's
+colors, are true to size (a 16 mm d6 and a 20 mm d20 against a 63 x 88 mm card) and
+roll whenever their number changes.
 
 **Token menu**
 
@@ -70,23 +79,24 @@ it (copies, taps and counters start over).
 |---|---|
 | D-pad up/down | move through the list (left/right pages) |
 | A, or tap the selected row | choose that token |
-| Y, or tap the search bar | search by name, type or rules text, e.g. `goblin`, `spirit flying` |
-| X | cycle the color filter: All, White, Blue, Black, Red, Green, Colorless, Multi |
+| Y, or tap the search bar | write to search: one capital letter at a time with the stylus on the notebook page. Shows tokens whose name starts with what you wrote. B erases, X adds a space, L clears, A is done |
+| X | pick the art for the highlighted token |
 | R, or tap the header | filter by deck: All tokens, then each of your decks |
-| L | clear the search and color filter |
+| L | clear the search |
 | B or START, or the Close button | back to the card |
 
 **Tokens that sacrifice themselves** (Treasure, Clue, Food, Blood, Map, Eldrazi Spawn
 and the like) are spotted automatically: any ability whose cost includes "Sacrifice
-this ..." counts. Tapping one slides it to the top screen like any other tap, then it
-dies: a white flash and a shudder, then it shrinks and fades while flecks scatter
-(inspired by Inscryption's card deaths). One copy is removed. At 0 copies the token
-stays chosen and the bottom screen says "None left"; press Up to add more.
+this ..." counts. Down (or swipe down) taps one and uses it up: it slides to the top
+screen, then dies. Left just taps it, like any other token.
 
-**New copies are summoned in**, whether you press Up or pick a token from the menu:
-flecks gather in from around the card, then it grows in from small and washed-out
-white, overshoots a touch and settles with a small jolt. It's the death animation
-played backwards.
+**Animations** are inspired by Inscryption: a removed copy darkens to black, shudders,
+then shrinks and fades while ash scatters. New copies are summoned in: flecks gather,
+then the card grows in from small, overshoots a touch and settles.
+
+**Sound effects** play for adding, tapping, untapping, removing and counters. They
+need `sdmc:/3ds/dspfirm.cdc`, which most modded consoles already have (the DSP1 app
+makes it). Without it the app works silently.
 
 **To quit**, hold START for about 1.5 seconds (or use the HOME button).
 
@@ -104,12 +114,16 @@ from Scryfall. Details in `decks/HOW_TO.md`.
 
 ```
 source/main.c          UI, input, drawing
-source/tokens.c/.h     loads the token and deck lists, search
+source/tokens.c/.h     loads the token, printing and deck lists, search, art choices
+source/dice.c/.h       the 3D d6 and d20 dice
+source/hw.c/.h         handwriting recognizer ($P), hw_templates.h = its letters
+source/sound.c/.h      sound effects
 source/download.c/.h   downloads, converts and saves card art (background thread)
 tools/build_tokens.py  builds the token list and deck lists (run by the GitHub build)
 tools/serve_cia.py     installs a locally built CIA over Wi-Fi (optional)
 tests/test_tokens.c    checks the token loader (run by the GitHub build)
 meta/                  HOME menu icon, banner, banner sound, CIA settings
+sfx/                   sound effects (packed into the app)
 .github/workflows/     the GitHub build
 decks/                 your decklists, one .txt per deck
 ```

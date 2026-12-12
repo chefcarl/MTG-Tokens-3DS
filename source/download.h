@@ -23,6 +23,11 @@ bool dl_init(const TokenDB *db);
 void dl_exit(void);
 
 void dl_image_path(const Token *t, char *out, size_t n);
+void dl_key_path(const char *key, char *out, size_t n);   // img/<key>.tex for any printing
+bool dl_key_saved(const char *key);                         // that file is on the SD card
+
+// Forget what's known about a token's image (after its art was changed).
+void dl_forget(int tokenIdx);
 
 // The token on screen: downloaded first. Ignored if it failed in the last 15 s.
 void dl_want(int tokenIdx);
@@ -35,3 +40,11 @@ void dl_progress(int *done, int *total);
 bool dl_busy_with(int tokenIdx);   // downloading or about to
 // Returns a token whose image just finished (successfully or not), or -1.
 int dl_take_finished(void);
+
+// Small previews for the art picker: Scryfall's "small" image (about 15 KB),
+// kept in memory only, never saved. One at a time; a new request replaces the old.
+#define PREV_TEX 256            // preview texture is 256x256 RGB565, tiled
+void dl_preview(const char *normalUrl, int tag);
+// 1: ready (copied into tiled, a PREV_TEX x PREV_TEX buffer; *w,*h set), -1: failed,
+// 0: not yet (or a different tag).
+int dl_preview_take(int tag, unsigned short *tiled, int *w, int *h);

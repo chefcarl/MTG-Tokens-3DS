@@ -7,21 +7,6 @@
 
 #define NUM_FIELDS 9
 
-static char *lower_dup3(const char *a, const char *b, const char *c)
-{
-    size_t la = strlen(a), lb = strlen(b), lc = strlen(c);
-    char *s = malloc(la + lb + lc + 3);
-    if (!s) return NULL;
-    char *p = s;
-    for (size_t i = 0; i < la; i++) *p++ = (char)tolower((unsigned char)a[i]);
-    *p++ = ' ';
-    for (size_t i = 0; i < lb; i++) *p++ = (char)tolower((unsigned char)b[i]);
-    *p++ = ' ';
-    for (size_t i = 0; i < lc; i++) *p++ = (char)tolower((unsigned char)c[i]);
-    *p = '\0';
-    return s;
-}
-
 // Case-insensitive search for `needle` in the first `len` chars of `s`.
 static bool contains_ci(const char *s, size_t len, const char *needle)
 {
@@ -132,7 +117,9 @@ bool tokendb_load(TokenDB *db, const char *path)
             t->url = field[7];
             unescape(field[8]);
             t->text = field[8];
-            t->hay = lower_dup3(t->name, t->type, t->text);
+            t->printFirst = -1;
+            t->printCount = 0;
+            t->art = 0;
             t->sacOnUse = sacrifices_itself(t->name, t->text);
         }
         line = next;
@@ -143,53 +130,177 @@ bool tokendb_load(TokenDB *db, const char *path)
 void tokendb_free(TokenDB *db)
 {
     if (db->items) {
-        for (int i = 0; i < db->count; i++) free(db->items[i].hay);
         free(db->items);
     }
     free(db->data);
+    free(db->prints);
+    free(db->printData);
     memset(db, 0, sizeof(*db));
 }
 
-static bool color_ok(const Token *t, int cf)
+// Search rule: the name starts with the query (case-insensitive, leading spaces ignored).
+static bool starts_with_ci(const char *s, const char *prefix)
 {
-    const char *c = t->colors;
-    switch (cf) {
-    case CF_W: return strchr(c, 'W') != NULL;
-    case CF_U: return strchr(c, 'U') != NULL;
-    case CF_B: return strchr(c, 'B') != NULL;
-    case CF_R: return strchr(c, 'R') != NULL;
-    case CF_G: return strchr(c, 'G') != NULL;
-    case CF_COLORLESS: return strcmp(c, "C") == 0;
-    case CF_MULTI: return strlen(c) >= 2;
-    default: return true;
-    }
-}
-
-bool token_matches(const Token *t, const char *query, int colorFilter)
-{
-    if (!color_ok(t, colorFilter)) return false;
-    if (!query || !*query || !t->hay) return true;
-
-    char word[64];
-    const char *q = query;
-    while (*q) {
-        while (*q == ' ') q++;
-        int n = 0;
-        while (*q && *q != ' ' && n < (int)sizeof(word) - 1)
-            word[n++] = (char)tolower((unsigned char)*q++);
-        while (*q && *q != ' ') q++;
-        word[n] = '\0';
-        if (n && !strstr(t->hay, word)) return false;
+    while (*prefix) {
+        if (!*s || tolower((unsigned char)*s) != tolower((unsigned char)*prefix)) return false;
+        s++; prefix++;
     }
     return true;
 }
 
-const char *color_filter_name(int cf)
+bool token_matches(const Token *t, const char *query)
 {
-    static const char *names[CF_COUNT] = {
-        "All", "White", "Blue", "Black", "Red", "Green", "Colorless", "Multi"
-    };
-    return (cf >= 0 && cf < CF_COUNT) ? names[cf] : "?";
+    if (!query) return true;
+    while (*query == ' ') query++;
+    return starts_with_ci(t->name, query);
+}
+
+bool any_name_starts_with(const TokenDB *db, const char *prefix)
+{
+    for (int i = 0; i < db->count; i++)
+        if (starts_with_ci(db->items[i].name, prefix)) return true;
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Printings: "#MTGPRINTS\t1", then token_id set year artist key url, one per line.
+// A token's printings are next to each other; the first is its default art.
+// ---------------------------------------------------------------------------
+static int index_of_id(const TokenDB *db, int id);
+
+static char *read_all(const char *path, long *sizeOut)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    char *data = size > 0 ? malloc(size + 1) : NULL;
+    if (data && fread(data, 1, size, f) != (size_t)size) { free(data); data = NULL; }
+    fclose(f);
+    if (data) data[size] = '\0';
+    *sizeOut = size;
+    return data;
+}
+
+bool prints_load(TokenDB *db, const char *path)
+{
+    long size;
+    char *data = read_all(path, &size);
+    if (!data) return false;
+    if (strncmp(data, "#MTGPRINTS\t1", 12) != 0) { free(data); return false; }
+    int lines = 0;
+    for (long i = 0; i < size; i++) if (data[i] == '\n') lines++;
+    Print *prints = calloc(lines + 1, sizeof(Print));
+    if (!prints) { free(data); return false; }
+
+    int n = 0;
+    char *line = strchr(data, '\n');
+    if (line) line++;
+    while (line && *line) {
+        char *next = strchr(line, '\n');
+        if (next) *next++ = '\0';
+        size_t len = strlen(line);
+        if (len && line[len - 1] == '\r') line[len - 1] = '\0';
+        char *f[6];
+        int k = 0;
+        char *p = line;
+        while (k < 6) {
+            f[k++] = p;
+            char *tab = k < 6 ? strchr(p, '\t') : NULL;
+            if (!tab) break;
+            *tab = '\0';
+            p = tab + 1;
+        }
+        if (k == 6) {
+            int idx = index_of_id(db, atoi(f[0]));
+            if (idx >= 0) {
+                Token *t = &db->items[idx];
+                if (t->printFirst < 0) t->printFirst = n;
+                // printings of one token are contiguous; ignore strays
+                if (t->printFirst + t->printCount == n) {
+                    prints[n] = (Print){ f[1], f[2], f[3], f[4], f[5] };
+                    t->printCount++;
+                    n++;
+                }
+            }
+        }
+        line = next;
+    }
+    db->prints = prints;
+    db->printTotal = n;
+    db->printData = data;
+    return n > 0;
+}
+
+int token_print_count(const Token *t) { return t->printCount > 0 ? t->printCount : 1; }
+
+const Print *token_print(const TokenDB *db, const Token *t, int p)
+{
+    static Print fallback;
+    if (t->printCount > 0 && p >= 0 && p < t->printCount) return &db->prints[t->printFirst + p];
+    // no prints.tsv: just the default art
+    fallback = (Print){ t->set, "", "", t->key, t->url };
+    return &fallback;
+}
+
+void token_set_art(TokenDB *db, int idx, int p)
+{
+    Token *t = &db->items[idx];
+    if (t->printCount <= 0 || p < 0 || p >= t->printCount) return;
+    const Print *pr = &db->prints[t->printFirst + p];
+    t->art = p;
+    t->key = pr->key;
+    t->url = pr->url;
+    t->set = pr->set;
+}
+
+// art.tsv on the SD card: "name|type|pt|colors<TAB>image_key" for each token
+// whose art was changed. Names are used (not ids) so choices survive updates.
+static void identity(const Token *t, char *out, size_t n)
+{
+    snprintf(out, n, "%s|%s|%s|%s", t->name, t->type, t->pt, t->colors);
+}
+
+void art_load(TokenDB *db, const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    char line[512], id[400];
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        char *tab = strrchr(line, '\t');
+        if (!tab) continue;
+        *tab = '\0';
+        const char *key = tab + 1;
+        for (int i = 0; i < db->count; i++) {
+            Token *t = &db->items[i];
+            identity(t, id, sizeof(id));
+            if (strcmp(id, line) != 0) continue;
+            for (int p = 0; p < t->printCount; p++)
+                if (strcmp(db->prints[t->printFirst + p].key, key) == 0) { token_set_art(db, i, p); break; }
+            break;
+        }
+    }
+    fclose(f);
+}
+
+bool art_save(const TokenDB *db, const char *path)
+{
+    char tmp[200];
+    snprintf(tmp, sizeof(tmp), "%s.part", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return false;
+    char id[400];
+    for (int i = 0; i < db->count; i++) {
+        const Token *t = &db->items[i];
+        if (t->art <= 0) continue;
+        identity(t, id, sizeof(id));
+        fprintf(f, "%s\t%s\n", id, t->key);
+    }
+    bool ok = fclose(f) == 0;
+    if (ok) { remove(path); ok = rename(tmp, path) == 0; }
+    return ok;
 }
 
 // ---------------------------------------------------------------------------

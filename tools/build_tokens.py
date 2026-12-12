@@ -11,8 +11,11 @@ never run it yourself. What it does:
   3. Writes tokens.tsv: names, types, rules text and each token's Scryfall
      image address. No images are downloaded here: the 3DS app fetches each
      token's art from Scryfall itself the first time it's shown.
+     Also writes prints.tsv: every printing of each token (set, year, artist,
+     image address), for the app's art picker.
   4. For each decklist in the decks folder, asks Scryfall which tokens its
      cards make, and writes decks.tsv for the app's Deck filter.
+  5. Copies the sound effects (sfx/*.wav) into the app.
 
 Requirements: Python 3.8+ and `pip install requests`.
 
@@ -30,6 +33,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import time
 
@@ -52,6 +56,20 @@ COLOR_ORDER = "WUBRG"
 # Fetching
 # --------------------------------------------------------------------------
 
+def polite(session, method, url, **kw):
+    """One Scryfall request, waiting and retrying if it says "too many requests"
+    (429) or has a temporary server error."""
+    for attempt in range(7):
+        r = session.request(method, url, timeout=60, **kw)
+        if r.status_code not in (429, 500, 502, 503, 504):
+            return r
+        wait = r.headers.get("Retry-After")
+        wait = float(wait) if wait and wait.replace(".", "").isdigit() else 2 ** attempt
+        print(f"\n  Scryfall said {r.status_code}; waiting {wait:.0f}s and trying again")
+        time.sleep(min(wait, 60))
+    return r
+
+
 def fetch_from_search(session, include_digital):
     """All token printings via the paginated search API (~20-40 requests)."""
     query = "t:token include:extras unique:prints"
@@ -62,7 +80,7 @@ def fetch_from_search(session, include_digital):
     cards = []
     page = 1
     while url:
-        r = session.get(url, params=params, timeout=60)
+        r = polite(session, "GET", url, params=params)
         if r.status_code == 404:  # Scryfall returns 404 for "no results"
             break
         r.raise_for_status()
@@ -100,6 +118,7 @@ def faces_of(card):
         "released": card.get("released_at", ""),
         "digital": bool(card.get("digital")),
         "highres": bool(card.get("highres_image")),
+        "artist": card.get("artist", ""),
     }
     faces = card.get("card_faces")
     if faces and not card.get("image_uris"):
@@ -108,6 +127,7 @@ def faces_of(card):
             img = (f.get("image_uris") or {}).get("normal")
             yield {
                 **base,
+                "artist": f.get("artist") or base["artist"],
                 "name": f.get("name", ""),
                 "type": f.get("type_line", ""),
                 "pt": pt_of(f),
@@ -136,6 +156,7 @@ def select_tokens(cards, include_emblems=False, include_digital=False):
         layouts.add("emblem")
 
     best = {}
+    prints = {}    # token key -> every printing of it (one per distinct image)
     id_keys = {}   # Scryfall printing id -> keys of its faces (for deck lookups)
     for card in cards:
         if card.get("layout") not in layouts:
@@ -145,6 +166,9 @@ def select_tokens(cards, include_emblems=False, include_digital=False):
         for face in faces_of(card):
             if not face["image"] or not face["name"]:
                 continue
+            # skip helper cards like "Copy" (type line just "Token"): not real tokens
+            if face["type"].strip() in ("Token", "Card", ""):
+                continue
             key = (face["name"], face["type"], face["pt"],
                    face["colors"], face["text"])
             face["key"] = key
@@ -153,9 +177,15 @@ def select_tokens(cards, include_emblems=False, include_digital=False):
             rank = (not face["digital"], face["highres"], face["released"])
             if key not in best or rank > best[key][0]:
                 best[key] = (rank, face)
+            prints.setdefault(key, {})[face["image"]] = face
 
     tokens = [v[1] for v in best.values()]
     tokens.sort(key=lambda t: (t["name"].lower(), t["pt"], t["colors"], t["type"]))
+    for t in tokens:
+        # the default art first, then the other printings, newest first
+        others = [f for url, f in prints[t["key"]].items() if url != t["image"]]
+        others.sort(key=lambda f: (f["released"], f["set"]), reverse=True)
+        t["prints"] = [t] + others
     return tokens, id_keys
 
 
@@ -184,6 +214,23 @@ def write_index(path, rows):
                 clean(r["pt"]), r["colors"], clean(r["set"]),
                 image_key(r["image"]), clean(r["image"]), clean(r["text"]),
             ]) + "\n")
+
+
+def write_prints(path, rows):
+    """prints.tsv: header line, then one printing per line, tab-separated:
+    token_id  set  year  artist  image_key  image_url
+    Each token's lines are together; its first line is the default art."""
+    n = 0
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("#MTGPRINTS\t1\n")
+        for r in rows:
+            for p in r["prints"]:
+                f.write("\t".join([
+                    f"{r['id']:04d}", clean(p["set"]), (p["released"] or "")[:4],
+                    clean(p.get("artist", "")), image_key(p["image"]), clean(p["image"]),
+                ]) + "\n")
+                n += 1
+    return n
 
 
 # --------------------------------------------------------------------------
@@ -225,13 +272,13 @@ def lookup_cards(session, names):
     unique = list(dict.fromkeys(names))
     for i in range(0, len(unique), 75):
         chunk = unique[i:i + 75]
-        r = session.post(f"{API}/cards/collection", timeout=60,
-                         json={"identifiers": [{"name": n.split(" // ")[0]} for n in chunk]})
+        r = polite(session, "POST", f"{API}/cards/collection",
+                   json={"identifiers": [{"name": n.split(" // ")[0]} for n in chunk]})
         r.raise_for_status()
         data = r.json()
         found.extend(data.get("data", []))
         missing.extend(nf.get("name", "?") for nf in data.get("not_found", []))
-        time.sleep(REQUEST_DELAY)
+        time.sleep(0.5)   # Scryfall limits this endpoint more strictly
     return found, missing
 
 
@@ -295,6 +342,7 @@ def main():
     ap.add_argument("--emblems", action="store_true", help="include emblems")
     ap.add_argument("--digital", action="store_true", help="include digital-only tokens")
     ap.add_argument("--decks", default="decks", help="folder of decklist .txt files (default: decks)")
+    ap.add_argument("--sfx", default="sfx", help="folder of sound effect .wav files (default: sfx)")
     args = ap.parse_args()
 
     deck_files = sorted(glob.glob(os.path.join(args.decks, "*.txt")))
@@ -325,9 +373,20 @@ def main():
     index_path = os.path.join(args.out, "tokens.tsv")
     write_index(index_path, rows)
     print(f"Wrote {index_path} ({len(rows)} tokens)")
+    prints_path = os.path.join(args.out, "prints.tsv")
+    n = write_prints(prints_path, rows)
+    print(f"Wrote {prints_path} ({n} printings)")
 
     if deck_files:
         build_decks(session, deck_files, rows, id_keys, os.path.join(args.out, "decks.tsv"))
+
+    # sound effects: the repo's sfx folder goes into the app as romfs:/sfx/
+    if os.path.isdir(args.sfx):
+        os.makedirs(os.path.join(args.out, "sfx"), exist_ok=True)
+        wavs = sorted(glob.glob(os.path.join(args.sfx, "*.wav")))
+        for w in wavs:
+            shutil.copy(w, os.path.join(args.out, "sfx", os.path.basename(w)))
+        print(f"Copied {len(wavs)} sound effects")
 
 
 if __name__ == "__main__":

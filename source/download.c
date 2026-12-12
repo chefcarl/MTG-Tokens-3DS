@@ -1,7 +1,9 @@
 #include "download.h"
 
 #include <3ds.h>
+#ifdef USE_CURL
 #include <curl/curl.h>
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,11 +37,18 @@ static u8 *state;              // 0 unknown, 1 on SD card, 2 failed
 static u64 *failedAt;
 static int finished[32];       // ring of tokens that just finished
 static int finHead, finCount;
+#ifdef USE_CURL
 static bool haveCA;
+#endif
 
 void dl_image_path(const Token *t, char *out, size_t n)
 {
     snprintf(out, n, IMG_DIR "/%s.tex", t->key);
+}
+
+void dl_key_path(const char *key, char *out, size_t n)
+{
+    snprintf(out, n, IMG_DIR "/%s.tex", key);
 }
 
 static bool file_exists(const char *path)
@@ -48,24 +57,48 @@ static bool file_exists(const char *path)
     return stat(path, &st) == 0 && st.st_size == TEX_HEADER + TEX_DATA_SIZE;
 }
 
+bool dl_key_saved(const char *key)
+{
+    char path[160];
+    dl_key_path(key, path, sizeof(path));
+    return file_exists(path);
+}
+
+// ---- art picker previews ----
+static char prevUrl[512];          // requested (main thread writes, worker takes)
+static int prevTag = -1, prevWantTag = -1;
+static bool prevPending;
+static u16 *prevPix;               // PREV_TEX x PREV_TEX tiled RGB565
+static int prevW, prevH, prevResultTag = -1, prevResult;   // 1 ok, -1 failed
+
 // ---------------------------------------------------------------------------
-// HTTP (libcurl + mbedTLS from devkitPro's portlibs)
+// HTTP. Normally the 3DS's own HTTPS service (httpc, the same one FBI uses).
+// If devkitPro's curl portlib is installed, the Makefile defines USE_CURL and
+// libcurl + mbedTLS are used instead.
 // ---------------------------------------------------------------------------
 typedef struct { u8 *data; size_t len, cap; bool tooBig; } Buffer;
+
+static bool grow(Buffer *b, size_t need)
+{
+    if (b->len + need > MAX_DOWNLOAD) { b->tooBig = true; return false; }
+    if (b->len + need <= b->cap) return true;
+    size_t cap = b->cap ? b->cap * 2 : 128 * 1024;
+    while (cap < b->len + need) cap *= 2;
+    if (cap > MAX_DOWNLOAD) cap = MAX_DOWNLOAD;
+    u8 *grown = realloc(b->data, cap);
+    if (!grown) return false;
+    b->data = grown;
+    b->cap = cap;
+    return true;
+}
+
+#ifdef USE_CURL
 
 static size_t on_data(void *ptr, size_t size, size_t nmemb, void *user)
 {
     Buffer *b = user;
     size_t n = size * nmemb;
-    if (b->len + n > MAX_DOWNLOAD) { b->tooBig = true; return 0; }
-    if (b->len + n > b->cap) {
-        size_t cap = b->cap ? b->cap * 2 : 128 * 1024;
-        while (cap < b->len + n) cap *= 2;
-        u8 *grown = realloc(b->data, cap);
-        if (!grown) return 0;
-        b->data = grown;
-        b->cap = cap;
-    }
+    if (!grow(b, n)) return 0;
     memcpy(b->data + b->len, ptr, n);
     b->len += n;
     return n;
@@ -104,6 +137,53 @@ static bool http_get(const char *url, Buffer *out)
     return res == CURLE_OK && code == 200 && out->len > 0;
 }
 
+#else  // httpc
+
+static bool http_get(const char *url, Buffer *out)
+{
+    char cur[1024];
+    snprintf(cur, sizeof(cur), "%s", url);
+    for (int hop = 0; hop < 5; hop++) {          // follow up to 5 redirects
+        httpcContext ctx;
+        if (R_FAILED(httpcOpenContext(&ctx, HTTPC_METHOD_GET, cur, 1))) return false;
+        // the 3DS's built-in certificate list is old; these are public images
+        httpcSetSSLOpt(&ctx, SSLCOPT_DisableVerify);
+        httpcSetKeepAlive(&ctx, HTTPC_KEEPALIVE_DISABLED);
+        httpcAddRequestHeaderField(&ctx, "User-Agent", "MTGTokens3DS/1.0 (homebrew)");
+        httpcAddRequestHeaderField(&ctx, "Accept", "image/jpeg,image/*");
+        httpcAddRequestHeaderField(&ctx, "Connection", "close");
+
+        u32 code = 0;
+        if (R_FAILED(httpcBeginRequest(&ctx)) ||
+            R_FAILED(httpcGetResponseStatusCodeTimeout(&ctx, &code, 20ULL * 1000 * 1000 * 1000))) {
+            httpcCloseContext(&ctx);
+            return false;
+        }
+        if (code >= 301 && code <= 308) {
+            char loc[1024] = "";
+            httpcGetResponseHeader(&ctx, "Location", loc, sizeof(loc));
+            httpcCloseContext(&ctx);
+            if (!loc[0]) return false;
+            snprintf(cur, sizeof(cur), "%s", loc);
+            continue;
+        }
+        if (code != 200) { httpcCloseContext(&ctx); return false; }
+
+        Result r;
+        do {
+            if (quitting || !grow(out, 64 * 1024)) { httpcCloseContext(&ctx); return false; }
+            u32 got = 0;
+            r = httpcDownloadData(&ctx, out->data + out->len, out->cap - out->len, &got);
+            out->len += got;
+        } while (r == (Result)HTTPC_RESULTCODE_DOWNLOADPENDING);
+        httpcCloseContext(&ctx);
+        return R_SUCCEEDED(r) && out->len > 0;
+    }
+    return false;
+}
+
+#endif
+
 // ---------------------------------------------------------------------------
 // Image processing
 // ---------------------------------------------------------------------------
@@ -129,6 +209,12 @@ static void shrink(const u8 *src, int sw, int sh, u8 *dst, int dw, int dh)
 }
 
 // Position of pixel (x, y) in the GPU's tiled layout: 8x8 tiles, Morton order inside.
+static inline u32 tile_index_w(u32 x, u32 y, u32 texW)
+{
+    return ((((y >> 3) * (texW >> 3) + (x >> 3)) << 6) +
+            ((x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3)));
+}
+
 static inline u32 tile_index(u32 x, u32 y)
 {
     return ((((y >> 3) * (TEX_PX_W >> 3) + (x >> 3)) << 6) +
@@ -149,7 +235,7 @@ static bool save_texture(const char *path, const u8 *rgb, int w, int h)
         }
     }
     // write to a temporary name first so a half-written file is never loaded
-    char tmp[160];
+    char tmp[176];
     snprintf(tmp, sizeof(tmp), "%s.part", path);
     FILE *f = fopen(tmp, "wb");
     bool ok = f && fwrite(file, 1, TEX_HEADER + TEX_DATA_SIZE, f) == TEX_HEADER + TEX_DATA_SIZE;
@@ -195,6 +281,85 @@ static bool fetch_token(int idx)
     return ok;
 }
 
+// Downloads Scryfall's small version of an image into prevPix (not saved).
+static void fetch_preview(const char *normalUrl, int tag)
+{
+    char url[600];
+    const char *at = strstr(normalUrl, "/normal/");
+    if (at) snprintf(url, sizeof(url), "%.*s/small/%s", (int)(at - normalUrl), normalUrl, at + 8);
+    else snprintf(url, sizeof(url), "%s", normalUrl);
+
+    Buffer buf = {0};
+    int result = -1, w = 0, h = 0;
+    static u16 pix[PREV_TEX * PREV_TEX];
+    if (http_get(url, &buf)) {
+        int comp;
+        u8 *img = stbi_load_from_memory(buf.data, (int)buf.len, &w, &h, &comp, 3);
+        if (img) {
+            // fit into the preview texture (Scryfall small is 146x204, so normally as-is)
+            float s = 1.0f;
+            if (w > PREV_TEX || h > PREV_TEX) { float sx = (float)PREV_TEX / w, sy = (float)PREV_TEX / h; s = sx < sy ? sx : sy; }
+            int dw = (int)(w * s), dh = (int)(h * s);
+            if (dw < 1) dw = 1;
+            if (dh < 1) dh = 1;
+            u8 *src = img, *small = NULL;
+            if (dw != w || dh != h) {
+                small = malloc(dw * dh * 3);
+                if (small) { shrink(img, w, h, small, dw, dh); src = small; }
+                else dw = w > PREV_TEX ? PREV_TEX : w, dh = h > PREV_TEX ? PREV_TEX : h;
+            }
+            memset(pix, 0, sizeof(pix));
+            for (int y = 0; y < dh; y++)
+                for (int x = 0; x < dw; x++) {
+                    const u8 *p = src + (y * (src == img ? w : dw) + x) * 3;
+                    pix[tile_index_w(x, y, PREV_TEX)] = ((p[0] >> 3) << 11) | ((p[1] >> 2) << 5) | (p[2] >> 3);
+                }
+            free(small);
+            stbi_image_free(img);
+            w = dw; h = dh;
+            result = 1;
+        }
+    }
+    free(buf.data);
+    LightLock_Lock(&lock);
+    if (tag == prevWantTag) {           // still the one on screen
+        if (result == 1 && prevPix) memcpy(prevPix, pix, sizeof(pix));
+        prevW = w; prevH = h;
+        prevResult = result;
+        prevResultTag = tag;
+    }
+    LightLock_Unlock(&lock);
+}
+
+void dl_preview(const char *normalUrl, int tag)
+{
+    if (!worker || !normalUrl || !normalUrl[0]) return;
+    LightLock_Lock(&lock);
+    if (tag != prevWantTag) {
+        snprintf(prevUrl, sizeof(prevUrl), "%s", normalUrl);
+        prevTag = tag;
+        prevWantTag = tag;
+        prevPending = true;
+        prevResultTag = -1;
+    }
+    LightLock_Unlock(&lock);
+    LightEvent_Signal(&wake);
+}
+
+int dl_preview_take(int tag, unsigned short *tiled, int *w, int *h)
+{
+    int r = 0;
+    LightLock_Lock(&lock);
+    if (prevResultTag == tag && tag == prevWantTag) {
+        r = prevResult;
+        if (r == 1 && prevPix) memcpy(tiled, prevPix, PREV_TEX * PREV_TEX * 2);
+        *w = prevW; *h = prevH;
+        prevResultTag = -1;             // hand it over once
+    }
+    LightLock_Unlock(&lock);
+    return r;
+}
+
 // ---------------------------------------------------------------------------
 // Worker thread
 // ---------------------------------------------------------------------------
@@ -208,6 +373,16 @@ static void worker_main(void *arg)
             int job = -1;
             bool fromList = false;
             LightLock_Lock(&lock);
+            if (prevPending) {
+                // a preview for the art picker comes first (it's small)
+                char url[512];
+                int tag = prevTag;
+                snprintf(url, sizeof(url), "%s", prevUrl);
+                prevPending = false;
+                LightLock_Unlock(&lock);
+                fetch_preview(url, tag);
+                continue;
+            }
             if (want >= 0) { job = want; want = -1; }
             else if (qLen > 0) { job = queue[qHead++]; qLen--; fromList = true; }
             current = job;
@@ -239,13 +414,17 @@ bool dl_init(const TokenDB *db)
     state = calloc(db->count, 1);
     failedAt = calloc(db->count, sizeof(u64));
     queue = malloc(db->count * sizeof(int));
-    if (!state || !failedAt || !queue) return false;
+    prevPix = malloc(PREV_TEX * PREV_TEX * 2);
+    if (!state || !failedAt || !queue || !prevPix) return false;
 
+#ifdef USE_CURL
     FILE *ca = fopen(CA_FILE, "rb");
     haveCA = ca != NULL;
     if (ca) fclose(ca);
-
     curl_global_init(CURL_GLOBAL_DEFAULT);
+#else
+    if (R_FAILED(httpcInit(0))) return false;
+#endif
     LightLock_Init(&lock);
     LightEvent_Init(&wake, RESET_ONESHOT);
 
@@ -264,9 +443,22 @@ void dl_exit(void)
         threadFree(worker);
         worker = NULL;
     }
+#ifdef USE_CURL
     curl_global_cleanup();
-    free(state); free(failedAt); free(queue);
-    state = NULL; failedAt = NULL; queue = NULL;
+#else
+    httpcExit();
+#endif
+    free(state); free(failedAt); free(queue); free(prevPix);
+    state = NULL; failedAt = NULL; queue = NULL; prevPix = NULL;
+}
+
+void dl_forget(int idx)
+{
+    if (!state || idx < 0 || idx >= DB->count) return;
+    LightLock_Lock(&lock);
+    state[idx] = 0;
+    failedAt[idx] = 0;
+    LightLock_Unlock(&lock);
 }
 
 void dl_want(int idx)

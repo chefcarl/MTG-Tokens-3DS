@@ -1,5 +1,6 @@
-// Checks tokens.c on a PC: loading tokens.tsv and decks.tsv, search, color
-// filters and the "sacrifices itself" detection. Run by the GitHub build.
+// Checks tokens.c on a PC: loading tokens.tsv, prints.tsv and decks.tsv, the
+// name search, art choices and the "sacrifices itself" detection.
+// Run by the GitHub build.
 #include "tokens.h"
 
 #include <stdio.h>
@@ -39,12 +40,34 @@ int main(void)
     CHECK(!db.items[4].sacOnUse);                           // Devil ("dies" is not a cost)
     CHECK(db.items[5].sacOnUse);                            // cost on the second line
 
-    CHECK(token_matches(&db.items[1], "spirit fly", CF_ALL));
-    CHECK(!token_matches(&db.items[0], "flying", CF_ALL));
-    CHECK(token_matches(&db.items[1], "", CF_MULTI));
-    CHECK(token_matches(&db.items[1], "", CF_B));
-    CHECK(token_matches(&db.items[2], "", CF_COLORLESS));
-    CHECK(!token_matches(&db.items[0], "", CF_COLORLESS));
+    // search: the name must START with what was written
+    CHECK(token_matches(&db.items[0], "G"));                // Goblin
+    CHECK(token_matches(&db.items[0], "gob"));
+    CHECK(!token_matches(&db.items[2], "G"));               // Treasure has no leading G
+    CHECK(!token_matches(&db.items[1], "fly"));             // rules text isn't searched
+    CHECK(token_matches(&db.items[1], ""));                 // empty search: everything
+    CHECK(token_matches(&db.items[1], " spi"));             // leading spaces ignored
+    CHECK(!token_matches(&db.items[1], "spirits"));
+    CHECK(any_name_starts_with(&db, "tre") && !any_name_starts_with(&db, "trx"));
+
+    // printings and art choices
+    f = fopen("/tmp/t_prints.tsv", "w");
+    fputs("#MTGPRINTS\t1\n"
+          "0001\tM19\t2018\tKev Walker\tk1\thttps://a/1.jpg\n"
+          "0001\tDOM\t2022\tSomeone\tk1b\thttps://a/2.jpg\n"
+          "0003\tXLN\t2017\tArt Ist\tk1\thttps://a/3.jpg\n", f);
+    fclose(f);
+    CHECK(prints_load(&db, "/tmp/t_prints.tsv"));
+    CHECK(token_print_count(&db.items[0]) == 2 && token_print_count(&db.items[1]) == 1);
+    CHECK(strcmp(token_print(&db, &db.items[0], 1)->artist, "Someone") == 0);
+    token_set_art(&db, 0, 1);
+    CHECK(strcmp(db.items[0].key, "k1b") == 0 && strcmp(db.items[0].set, "DOM") == 0);
+    remove("/tmp/t_art.tsv");
+    CHECK(art_save(&db, "/tmp/t_art.tsv"));
+    token_set_art(&db, 0, 0);
+    CHECK(strcmp(db.items[0].key, "k1") == 0);
+    art_load(&db, "/tmp/t_art.tsv");                        // the saved choice comes back
+    CHECK(db.items[0].art == 1 && strcmp(db.items[0].key, "k1b") == 0);
 
     Deck *decks;
     int n = decks_load(&decks, "/tmp/t_decks.tsv", &db);
