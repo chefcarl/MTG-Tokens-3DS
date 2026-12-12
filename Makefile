@@ -38,9 +38,15 @@ CXXFLAGS := $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++11
 ASFLAGS  := -g $(ARCH)
 LDFLAGS   = -specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 
-# curl + mbedTLS + zlib come from devkitPro's portlibs (3ds-curl package)
-LIBS     := -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lcitro2d -lcitro3d -lctru -lm
+LIBS     := -lcitro2d -lcitro3d -lctru -lm
 LIBDIRS  := $(PORTLIBS) $(CTRULIB)
+
+# Art downloads use the 3DS's built-in HTTPS service (httpc). If devkitPro's
+# 3ds-curl portlib happens to be installed, use libcurl + mbedTLS instead.
+ifneq ($(wildcard $(PORTLIBS)/lib/libcurl.a),)
+CFLAGS   += -DUSE_CURL
+LIBS     := -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz $(LIBS)
+endif
 
 #---------------------------------------------------------------------------------
 ifneq ($(BUILD),$(notdir $(CURDIR)))
