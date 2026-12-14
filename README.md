@@ -59,19 +59,20 @@ one, the cards underneath peek out around the top card.
 
 | Button | Action |
 |---|---|
-| D-pad left, A, touch the card, or swipe toward the top screen | tap one copy: it slides onto the top screen, turned 45° to the left |
-| D-pad right, Y, or swipe back the other way | untap one copy: it slides back |
+| D-pad left, touch the card, or swipe toward the top screen | tap one copy: it slides onto the top screen, turned 45° to the left |
+| D-pad right, or swipe back the other way | untap one copy: it slides back |
 | D-pad up, or swipe up | add a copy; it's summoned in |
 | D-pad down, or swipe down | remove an untapped copy (it dies). Treasure, Clue, Food and other tokens that sacrifice themselves are tapped and used up instead |
 | Circle pad down | remove a tapped copy (it dies on the top screen) |
 | X | untap everything; the tapped cards slide back together |
-| R / ZR | add / remove a +1/+1 counter (creatures; applies to every copy). A green "+2/+2" box appears above the P/T |
+| A / Y (or R / ZR) | add / remove a +1/+1 counter (creatures; applies to every copy). A green "+2/+2" box appears above the P/T |
 | SELECT | dice on/off: counters become 3D d6s on the card, and a d20 on each screen counts the copies in that pile |
 | B or START, or touch the bar under the card | open the token menu |
 
 A short swipe springs back and does nothing. In dice mode the dice take the token's
 colors, are true to size (a 16 mm d6 and a 20 mm d20 against a 63 x 88 mm card) and
-roll whenever their number changes.
+roll whenever their number changes. Each d20 counts up to 20 copies; a bigger
+pile gets another d20 (23 copies = a 20 and a 3), up to three per screen.
 
 **Token menu**
 
@@ -82,6 +83,7 @@ roll whenever their number changes.
 | Y, or tap the search bar | write to search: one capital letter at a time with the stylus on the notebook page. Shows tokens whose name starts with what you wrote. B erases, X adds a space, L clears, A is done |
 | X | pick the art for the highlighted token |
 | R, or tap the header | filter by deck: All tokens, then each of your decks |
+| ZL | add the highlighted token to a deck (or take it out): pick the deck, press A. Saved on the 3DS (`sdmc:/3ds/mtgtokens/deck_edits.tsv`), not in the decklists on GitHub |
 | L | clear the search |
 | B or START, or the Close button | back to the card |
 

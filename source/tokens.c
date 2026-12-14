@@ -348,14 +348,18 @@ int decks_load(Deck **out, const char *path, const TokenDB *db)
         int n = 1;
         for (char *p = tab + 1; *p; p++) if (*p == ',') n++;
         d->tokens = malloc(n * sizeof(int));
-        if (!d->tokens) break;
+        d->orig = malloc(n * sizeof(int));
+        d->cap = n;
+        if (!d->tokens || !d->orig) { free(d->tokens); free(d->orig); break; }
         for (char *p = tab + 1; *p; ) {
             int idx = index_of_id(db, atoi(p));
-            if (idx >= 0) d->tokens[d->count++] = idx;
+            if (idx >= 0 && !deck_has(d, idx)) d->tokens[d->count++] = idx;
             char *comma = strchr(p, ',');
             if (!comma) break;
             p = comma + 1;
         }
+        memcpy(d->orig, d->tokens, d->count * sizeof(int));
+        d->origCount = d->count;
         count++;
     }
     fclose(f);
@@ -365,7 +369,7 @@ int decks_load(Deck **out, const char *path, const TokenDB *db)
 
 void decks_free(Deck *decks, int count)
 {
-    for (int i = 0; i < count; i++) free(decks[i].tokens);
+    for (int i = 0; i < count; i++) { free(decks[i].tokens); free(decks[i].orig); }
     free(decks);
 }
 
@@ -373,4 +377,87 @@ bool deck_has(const Deck *d, int tokenIdx)
 {
     for (int i = 0; i < d->count; i++) if (d->tokens[i] == tokenIdx) return true;
     return false;
+}
+
+static bool list_has(const int *a, int n, int v)
+{
+    for (int i = 0; i < n; i++) if (a[i] == v) return true;
+    return false;
+}
+
+static bool deck_add(Deck *d, int idx)
+{
+    if (deck_has(d, idx)) return true;
+    if (d->count == d->cap) {
+        int cap = d->cap ? d->cap * 2 : 8;
+        int *grown = realloc(d->tokens, cap * sizeof(int));
+        if (!grown) return false;
+        d->tokens = grown;
+        d->cap = cap;
+    }
+    d->tokens[d->count++] = idx;
+    return true;
+}
+
+static void deck_remove(Deck *d, int idx)
+{
+    for (int i = 0; i < d->count; i++)
+        if (d->tokens[i] == idx) { memmove(&d->tokens[i], &d->tokens[i + 1], (d->count - i - 1) * sizeof(int)); d->count--; return; }
+}
+
+bool deck_toggle(Deck *d, int idx)
+{
+    if (deck_has(d, idx)) { deck_remove(d, idx); return false; }
+    return deck_add(d, idx);
+}
+
+// deck_edits.tsv: "+" or "-", deck name, token identity (name|type|pt|colors).
+// Names are used (not ids) so edits survive app updates.
+void deck_edits_load(Deck *decks, int count, const TokenDB *db, const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    char line[512], id[400];
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if ((line[0] != '+' && line[0] != '-') || line[1] != '\t') continue;
+        char *name = line + 2, *tab = strchr(name, '\t');
+        if (!tab) continue;
+        *tab = '\0';
+        const char *who = tab + 1;
+        Deck *d = NULL;
+        for (int i = 0; i < count; i++) if (strcmp(decks[i].name, name) == 0) { d = &decks[i]; break; }
+        if (!d) continue;
+        for (int i = 0; i < db->count; i++) {
+            identity(&db->items[i], id, sizeof(id));
+            if (strcmp(id, who) != 0) continue;
+            if (line[0] == '+') deck_add(d, i); else deck_remove(d, i);
+            break;
+        }
+    }
+    fclose(f);
+}
+
+bool deck_edits_save(const Deck *decks, int count, const TokenDB *db, const char *path)
+{
+    char tmp[200], id[400];
+    snprintf(tmp, sizeof(tmp), "%s.part", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return false;
+    for (int k = 0; k < count; k++) {
+        const Deck *d = &decks[k];
+        for (int i = 0; i < d->count; i++)
+            if (!list_has(d->orig, d->origCount, d->tokens[i])) {
+                identity(&db->items[d->tokens[i]], id, sizeof(id));
+                fprintf(f, "+\t%s\t%s\n", d->name, id);
+            }
+        for (int i = 0; i < d->origCount; i++)
+            if (!list_has(d->tokens, d->count, d->orig[i])) {
+                identity(&db->items[d->orig[i]], id, sizeof(id));
+                fprintf(f, "-\t%s\t%s\n", d->name, id);
+            }
+    }
+    bool ok = fclose(f) == 0;
+    if (ok) { remove(path); ok = rename(tmp, path) == 0; }
+    return ok;
 }

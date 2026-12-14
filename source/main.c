@@ -33,6 +33,7 @@
 
 #define DATA_DIR    "sdmc:/3ds/mtgtokens/"
 #define ART_FILE    DATA_DIR "art.tsv"
+#define DECK_EDITS  DATA_DIR "deck_edits.tsv"
 #define BOT_W       240     // portrait size of the bottom screen
 #define BOT_H       320
 #define TOP_W       240     // portrait size of the top screen
@@ -152,6 +153,11 @@ static int artTi = -1, artSel, artScroll;
 // remembered: -1 not checked yet, 0 no, 1 yes.
 static signed char artSaved[ART_MAX];
 static int artChecks;              // checks left this frame
+
+// "add to a deck" screen
+static bool deckEditOpen;
+static int deckEditSel, deckEditScroll;
+#define DECK_ROWS 8
 
 // handwriting search
 static bool writeOpen;
@@ -802,6 +808,12 @@ static void draw_dying_card(int tokenIdx, float cx, float cy, int left, float sc
     }
 }
 
+// Where the d20s sit (one per 20 copies): the first at the card's top right
+// (bottom screen) / in the empty corner beside the turned card (top screen),
+// the next ones just below it.
+static const float D20_BOT_POS[3][2] = { { 190, 44 }, { 190, 112 }, { 190, 180 } };
+static const float D20_TOP_POS[3][2] = { { 201, 66 }, { 207, 140 }, { 150, 54 } };
+
 static float ease_out(float p) { return 1.0f - (1.0f - p) * (1.0f - p) * (1.0f - p); }
 
 // Animation progress: q = 0 at the edge next to the other screen, 1 at rest
@@ -955,7 +967,7 @@ static void draw_top_play(void)
         if (deathAnim > 0) draw_dying_card(cur.token, TAP_CX, TAP_CY, deathAnim, TAP_SCALE, TAP_ANGLE);
         // d20: in the empty corner beside the turned card
         if (diceMode)
-            dice_draw_d20(D20_TOP, 201, 66, cur.tapped, CARD_H * TAP_SCALE / CARD_MM_H, t->colors, TOP_W, TOP_H);
+            dice_draw_d20s(D20_TOP, D20_TOP_POS, 3, cur.tapped, CARD_H * TAP_SCALE / CARD_MM_H, t->colors, TOP_W, TOP_H);
         // grey bars over the card, like the one on the bottom screen
         C2D_DrawRectSolid(0, 0, 0.5f, TOP_W, STRIP_H, CLR_PANEL);
         draw_text(8, 4, 0.5f, CLR_TEXT, t->name);
@@ -1008,11 +1020,17 @@ typedef struct { float x, y, w, h; const char *label; u32 key; } Button;
 
 static const Button deckButton  = {   0, 0, 176, 26, "", KEY_R };
 static const Button closeButton = { 176, 0, 64, 26, "B  Close", KEY_B };
+// two-line labels: the button, then what it does
 static const Button menuButtons[] = {
-    {   4, 280, 56, 36, "Y  Search", KEY_Y },
-    {  62, 280, 56, 36, "X  Art",    KEY_X },
-    { 120, 280, 56, 36, "R  Deck",   KEY_R },
-    { 178, 280, 58, 36, "A  Choose", KEY_A },
+    {   3, 280, 44, 36, "Y\nSearch", KEY_Y },
+    {  50, 280, 44, 36, "X\nArt",    KEY_X },
+    {  97, 280, 44, 36, "R\nDeck",   KEY_R },
+    { 144, 280, 44, 36, "ZL\n+ Deck", KEY_ZL },
+    { 191, 280, 46, 36, "A\nChoose", KEY_A },
+};
+static const Button deckEditButtons[] = {
+    {   4, 280, 114, 36, "B  Back",        KEY_B },
+    { 122, 280, 114, 36, "A  Add / remove", KEY_A },
 };
 static const Button artButtons[] = {
     {   4, 280, 114, 36, "B  Back",         KEY_B },
@@ -1041,7 +1059,15 @@ static void draw_button(const Button *b)
 {
     C2D_DrawRectSolid(b->x, b->y, 0.5f, b->w, b->h, CLR_BTN_EDGE);
     C2D_DrawRectSolid(b->x + 1, b->y + 1, 0.5f, b->w - 2, b->h - 2, CLR_BTN);
-    draw_text_center(b->x + b->w / 2, b->y + (b->h - 13) / 2, 0.38f, CLR_DIM, b->label);
+    const char *nl = strchr(b->label, '\n');
+    if (nl) {
+        char key[8];
+        snprintf(key, sizeof(key), "%.*s", (int)(nl - b->label), b->label);
+        draw_text_center(b->x + b->w / 2, b->y + 3, 0.36f, CLR_ACCENT, key);
+        draw_text_center(b->x + b->w / 2, b->y + 18, 0.36f, CLR_DIM, nl + 1);
+    } else {
+        draw_text_center(b->x + b->w / 2, b->y + (b->h - 13) / 2, 0.38f, CLR_DIM, b->label);
+    }
 }
 
 // "Download art" bar: fetches the chosen art for every token in the list (a
@@ -1143,6 +1169,31 @@ static void draw_art_menu(void)
     for (int i = 0; i < COUNT(artButtons); i++) draw_button(&artButtons[i]);
 }
 
+static void draw_deck_edit(void)
+{
+    const Token *t = &db.items[results[listSel]];
+    C2D_DrawRectSolid(0, 0, 0.5f, BOT_W, 26, CLR_PANEL);
+    draw_textf(8, 6, 0.42f, CLR_TEXT, "Add %s to:", t->name);
+    C2D_DrawRectSolid(176, 0, 0.5f, 64, 26, CLR_BTN);
+    draw_text_center(208, 6, 0.42f, CLR_DIM, "B  Back");
+    for (int r = 0; r < DECK_ROWS; r++) {
+        int i = deckEditScroll + r;
+        if (i >= deckCount) break;
+        float y = 30 + r * 28;
+        bool in = deck_has(&decks[i], results[listSel]);
+        C2D_DrawRectSolid(0, y, 0.5f, BOT_W - 6, 28, i == deckEditSel ? CLR_ROW_SEL : (r & 1) ? CLR_ROW_ALT : CLR_BG);
+        // checkbox
+        C2D_DrawRectSolid(10, y + 6, 0.5f, 16, 16, CLR_BTN_EDGE);
+        C2D_DrawRectSolid(11, y + 7, 0.5f, 14, 14, in ? CLR_GOOD : CLR_BG);
+        if (in) draw_text_center(18, y + 5, 0.45f, CLR_INK, "\xE2\x9C\x93");
+        draw_text(34, y + 6, 0.47f, in ? CLR_TEXT : CLR_DIM, decks[i].name);
+        draw_textf(BOT_W - 12 - text_width("00", 0.4f), y + 7, 0.4f, CLR_DIM, "%d", decks[i].count);
+    }
+    C2D_DrawRectSolid(4, DLBAR_Y, 0.5f, BOT_W - 8, DLBAR_H, CLR_PANEL);
+    draw_text(10, DLBAR_Y + 5, 0.4f, CLR_DIM, "Changes are saved on this 3DS");
+    for (int i = 0; i < COUNT(deckEditButtons); i++) draw_button(&deckEditButtons[i]);
+}
+
 static void draw_write_menu(void)
 {
     C2D_DrawRectSolid(0, 0, 0.5f, BOT_W, 26, CLR_PANEL);
@@ -1232,7 +1283,7 @@ static void draw_play(void)
     }
     // d20: top right of the card
     if (diceMode)
-        dice_draw_d20(D20_BOTTOM, 190, 44, un, CARD_H * FIT / CARD_MM_H, db.items[cur.token].colors, BOT_W, BOT_H);
+        dice_draw_d20s(D20_BOTTOM, D20_BOT_POS, 3, un, CARD_H * FIT / CARD_MM_H, db.items[cur.token].colors, BOT_W, BOT_H);
 
     // grey info bar
     char pt[16], ctr[32];
@@ -1251,6 +1302,7 @@ static void draw_bottom(void)
     portrait_begin(false);
     boldText = !menuOpen;
     if (menuOpen && writeOpen) draw_write_menu();
+    else if (menuOpen && deckEditOpen) draw_deck_edit();
     else if (menuOpen && artOpen) draw_art_menu();
     else if (menuOpen) draw_menu();
     else draw_play();
@@ -1278,7 +1330,7 @@ static bool hit(const Button *b, int x, int y)
 static void open_menu(void)
 {
     menuOpen = true;
-    artOpen = writeOpen = false;
+    artOpen = writeOpen = deckEditOpen = false;
     for (int i = 0; i < resultCount; i++) {
         if (results[i] == cur.token) {
             listSel = i;
@@ -1341,6 +1393,68 @@ static void handle_art_input(u32 down, u32 rep)
     if (rep & KEY_DLEFT) move_art(-ART_ROWS);
     if (rep & KEY_DRIGHT) move_art(ART_ROWS);
     if (down & KEY_A) use_art();
+}
+
+// ---- add to a deck ----
+static void open_deck_edit(void)
+{
+    if (!resultCount) return;
+    if (!deckCount) { show_toast("No decks yet (see decks/HOW_TO.md)"); return; }
+    deckEditOpen = true;
+    deckEditSel = deckFilter >= 0 ? deckFilter : 0;
+    deckEditScroll = deckEditSel - DECK_ROWS + 1 > 0 ? deckEditSel - DECK_ROWS + 1 : 0;
+}
+
+static void move_deck_edit(int d)
+{
+    deckEditSel += d;
+    if (deckEditSel < 0) deckEditSel = 0;
+    if (deckEditSel >= deckCount) deckEditSel = deckCount - 1;
+    if (deckEditSel < deckEditScroll) deckEditScroll = deckEditSel;
+    if (deckEditSel >= deckEditScroll + DECK_ROWS) deckEditScroll = deckEditSel - DECK_ROWS + 1;
+}
+
+static void toggle_in_deck(void)
+{
+    int ti = results[listSel];
+    Deck *d = &decks[deckEditSel];
+    bool in = deck_toggle(d, ti);
+    deck_edits_save(decks, deckCount, &db, DECK_EDITS);
+    show_toast(in ? "Added to %s" : "Removed from %s", d->name);
+}
+
+static void close_deck_edit(void)
+{
+    deckEditOpen = false;
+    if (deckFilter < 0) return;
+    // the list may have changed (a token left this deck): keep the highlight if possible
+    int keep = resultCount ? results[listSel] : -1;
+    refilter();
+    for (int i = 0; i < resultCount; i++) if (results[i] == keep) { listSel = i; break; }
+    move_sel(0);
+}
+
+static void handle_deck_edit_input(u32 down, u32 rep)
+{
+    if (down & (KEY_B | KEY_ZL)) { close_deck_edit(); return; }
+    if (rep & KEY_DUP) move_deck_edit(-1);
+    if (rep & (KEY_DDOWN | BTN_CDOWN)) move_deck_edit(1);
+    if (rep & KEY_DLEFT) move_deck_edit(-DECK_ROWS);
+    if (rep & KEY_DRIGHT) move_deck_edit(DECK_ROWS);
+    if (down & KEY_A) toggle_in_deck();
+}
+
+static u32 deck_edit_touch(int x, int y)
+{
+    if (y < 26) return x >= 176 ? KEY_B : 0;
+    if (y >= 30 && y < 30 + DECK_ROWS * 28) {
+        int i = deckEditScroll + (y - 30) / 28;
+        if (i < deckCount) { deckEditSel = i; return KEY_A; }   // tap a deck to add/remove
+        return 0;
+    }
+    for (int i = 0; i < COUNT(deckEditButtons); i++)
+        if (hit(&deckEditButtons[i], x, y)) return deckEditButtons[i].key;
+    return 0;
 }
 
 // ---- handwriting ----
@@ -1495,6 +1609,7 @@ static void handle_menu_input(u32 down, u32 rep)
     }
     if (down & KEY_Y) open_write();
     if (down & KEY_X) open_art();
+    if (down & KEY_ZL) open_deck_edit();
     if ((down & KEY_L) && query[0]) { query[0] = '\0'; refilter(); }
 }
 
@@ -1556,14 +1671,14 @@ static void handle_play_input(u32 down, u32 rep)
     // D-pad, as seen with the console held sideways:
     //   left = tap one, right = untap one, up = add a copy,
     //   down = remove an untapped copy (sacrifice tokens: tap and use one up).
-    if (down & (KEY_DLEFT | KEY_A)) tap_one();
-    if (down & (KEY_DRIGHT | KEY_Y)) untap_one();
+    if (down & KEY_DLEFT) tap_one();
+    if (down & KEY_DRIGHT) untap_one();
     if (rep & KEY_DUP) add_copy();
     else if (rep & KEY_DDOWN) down_action();
     if (down & KEY_X) untap_all();
     if (rep & BTN_CDOWN) remove_tapped();          // circle pad down
-    if (rep & KEY_R) change_counters(+1);
-    if (rep & KEY_ZR) change_counters(-1);
+    if (rep & (KEY_A | KEY_R)) change_counters(+1);     // A (or R): +1/+1 counter
+    if (rep & (KEY_Y | KEY_ZR)) change_counters(-1);    // Y (or ZR): remove one
 }
 
 // ---------------------------------------------------------------------------
@@ -1624,6 +1739,7 @@ int main(void)
         art_load(&db, ART_FILE);
         results = malloc(db.count * sizeof(int));
         deckCount = decks_load(&decks, fromRomfs ? "romfs:/decks.tsv" : DATA_DIR "decks.tsv", &db);
+        deck_edits_load(decks, deckCount, &db, DECK_EDITS);
         if (socOk) dl_init(&db);
         refilter();
         menuOpen = true; // start by picking a token
@@ -1644,7 +1760,7 @@ int main(void)
                 startHeld = 0;
             }
             if (down & KEY_START) {
-                if (menuOpen) { menuOpen = false; artOpen = writeOpen = false; }
+                if (menuOpen) { menuOpen = false; artOpen = writeOpen = deckEditOpen = false; }
                 else open_menu();
                 down &= ~(u32)KEY_START;
             }
@@ -1661,6 +1777,9 @@ int main(void)
                 if (tReleased && penDown) { penDown = false; penWait = PEN_WAIT; }
                 if (penWait > 0 && !penDown && --penWait == 0) recognize_now();
                 handle_write_input(down);
+            } else if (menuOpen && deckEditOpen) {
+                if (tPressed) { u32 k = deck_edit_touch(tx, ty); down |= k; rep |= k; }
+                handle_deck_edit_input(down, rep);
             } else if (menuOpen && artOpen) {
                 if (tPressed) { u32 k = art_touch(tx, ty); down |= k; rep |= k; }
                 handle_art_input(down, rep);

@@ -183,9 +183,11 @@ static M3 faceUp[7];                    // turns face v toward the viewer
 
 typedef struct { int idx; float t; V3 axis; float spin; bool isNew; bool on; } Roll;
 static Roll d6Roll;
-static Roll d20Roll[2];
+#define D20_MAX 3                       // per screen: 1 die per 20 copies
+static Roll d20Roll[2][D20_MAX];
 static int d20Shown[2] = { -1, -1 };
-static float d20Drift[2];
+static float d20Drift[2][D20_MAX];
+static int d20_value(int count, int i) { int v = count - 20 * i; return v < 0 ? 0 : v > 20 ? 20 : v; }
 
 static void init_tables(void);
 static bool tablesReady;
@@ -212,16 +214,21 @@ void dice_roll_d6(int counters, bool added)
 
 void dice_d20_count(int screen, int count, bool enabled)
 {
-    if (d20Shown[screen] < 0 || !enabled) { d20Shown[screen] = count; return; }
-    if (count == d20Shown[screen]) return;
+    int was = d20Shown[screen];
     d20Shown[screen] = count;
-    if (count > 0) { start_roll(&d20Roll[screen], 0, false); d20Drift[screen] = (frand() - 0.5f) * 16; }
+    if (was < 0 || !enabled || count == was) return;
+    // roll each die whose number changed (a new die rolls in)
+    for (int i = 0; i < D20_MAX; i++) {
+        int a = d20_value(was, i), b = d20_value(count, i);
+        if (a != b && b > 0) { start_roll(&d20Roll[screen][i], i, a == 0); d20Drift[screen][i] = (frand() - 0.5f) * 16; }
+    }
 }
 
 void dice_tick(void)
 {
-    Roll *all[3] = { &d6Roll, &d20Roll[0], &d20Roll[1] };
-    for (int i = 0; i < 3; i++)
+    Roll *all[1 + 2 * D20_MAX] = { &d6Roll };
+    for (int s = 0; s < 2; s++) for (int i = 0; i < D20_MAX; i++) all[1 + s * D20_MAX + i] = &d20Roll[s][i];
+    for (int i = 0; i < 1 + 2 * D20_MAX; i++)
         if (all[i]->on && (all[i]->t += 1.0f / ROLL_FRAMES) >= 1.0f) all[i]->on = false;
 }
 
@@ -367,35 +374,32 @@ static void init_tables(void)
     tablesReady = true;
 }
 
-void dice_draw_d20(int screen, float cx, float cy, int count, float pxPerMm,
-                   const char *colors, float scrW, float scrH)
+static void draw_one_d20(int screen, int die, float cx, float cy, int val, int count, bool last,
+                         float pxPerMm, DiceColor col, float scrW, float scrH)
 {
-    if (count <= 0) return;
-    if (!tablesReady) init_tables();
-    DiceColor col = dice_color(colors);
-    int val = count > 20 ? 20 : count;
-    Roll *r = &d20Roll[screen];
+    Roll *r = &d20Roll[screen][die];
+    float alpha = r->on && r->isNew ? (r->t * 5 > 1 ? 1 : r->t * 5) : 1;
     M3 M = m3_mul(rz(0.12f), icoRest[val]);
     float lift = 0, ox = 0, oy = 0;
     if (r->on) {
         float e = 1 - (1 - r->t) * (1 - r->t) * (1 - r->t);
         M = m3_mul(rz(0.12f), m3_mul(m3_axis(r->axis, r->spin * (1 - e)), icoRest[val]));
         lift = roll_lift(r->t);
-        ox = d20Drift[screen] * lift; oy = -22 * lift;
+        ox = d20Drift[screen][die] * lift; oy = -22 * lift;
     }
     float k = D20_MM / 2 * pxPerMm / icoR * (1 + 0.3f * lift);
     float nx = cx / scrW * 2 - 1, ny = cy / scrH * 2 - 1;
     #define PROJ(v, out) do { V3 q_ = v_scale(m3_ap(M, v), k); q_.x += nx * q_.z * PERSP * 2; q_.y += ny * q_.z * PERSP * 2; \
         (out)[0] = cx + ox + q_.x; (out)[1] = cy + oy + q_.y; } while (0)
 
-    soft_shadow(cx + 6 + 8 * lift, cy + 8 + 10 * lift, icoR * k * 1.05f * (1 + 0.4f * lift), 0.45f - 0.22f * lift);
+    soft_shadow(cx + 6 + 8 * lift, cy + 8 + 10 * lift, icoR * k * 1.05f * (1 + 0.4f * lift), (0.45f - 0.22f * lift) * alpha);
 
     // visible faces, back to front
     int order[20], n = 0;
     float zs[20];
     for (int f = 0; f < 20; f++) { zs[f] = m3_ap(M, icoF[f].n).z; if (zs[f] > 0.01f) order[n++] = f; }
     for (int i = 1; i < n; i++) { int v = order[i], j = i - 1; while (j >= 0 && zs[order[j]] > zs[v]) { order[j + 1] = order[j]; j--; } order[j + 1] = v; }
-    uint32_t edge = shade(col.body, 0.4f, 1);
+    uint32_t edge = shade(col.body, 0.4f, alpha);
     for (int i = 0; i < n; i++) {
         IcoFace *f = &icoF[order[i]];
         float p[3][2];
@@ -407,7 +411,7 @@ void dice_draw_d20(int screen, float cx, float cy, int count, float pxPerMm,
         tri(p[0][0], p[0][1], p[1][0], p[1][1], p[2][0], p[2][1], edge);
         float s = 0.9f;
         tri(mx + (p[0][0] - mx) * s, my + (p[0][1] - my) * s, mx + (p[1][0] - mx) * s, my + (p[1][1] - my) * s,
-            mx + (p[2][0] - mx) * s, my + (p[2][1] - my) * s, shade(col.body, b, 1));
+            mx + (p[2][0] - mx) * s, my + (p[2][1] - my) * s, shade(col.body, b, alpha));
         // the number, printed flat on the face
         float o[2], pr[2], pd[2];
         PROJ(f->c, o);
@@ -416,19 +420,33 @@ void dice_draw_d20(int screen, float cx, float cy, int count, float pxPerMm,
         char num[4];
         snprintf(num, sizeof(num), "%d", f->num);
         plane_begin(pr[0] - o[0], pr[1] - o[1], pd[0] - o[0], pd[1] - o[1], o[0], o[1]);
-        uint32_t ink = shade(col.ink, 0.6f + 0.4f * lam, 1);
+        uint32_t ink = shade(col.ink, 0.6f + 0.4f * lam, alpha);
         ui_dice_number(0, 1, 0.5f, ink, num);
         if (f->num == 6 || f->num == 9) rect(-4, 10, 8, 1.8f, ink);
         plane_end();
     }
     #undef PROJ
-    if (count > 20) {
+    if (last && count > 20 * D20_MAX) {   // more than the dice can show
         char tag[12];
         snprintf(tag, sizeof(tag), "x%d", count);
         float y = cy + icoR * k + 4;
         rect(cx - 18, y, 36, 18, 0xFF4BB8F2);   // accent (ABGR)
         ui_dice_number(cx, y + 9, 0.42f, 0xFF1A1A1A, tag);
     }
+}
+
+void dice_draw_d20s(int screen, const float (*pos)[2], int npos, int count, float pxPerMm,
+                    const char *colors, float scrW, float scrH)
+{
+    if (count <= 0) return;
+    if (!tablesReady) init_tables();
+    DiceColor col = dice_color(colors);
+    int n = (count + 19) / 20;
+    if (n > D20_MAX) n = D20_MAX;
+    if (n > npos) n = npos;
+    // later dice first, so the first one (in the main spot) is on top
+    for (int i = n - 1; i >= 0; i--)
+        draw_one_d20(screen, i, pos[i][0], pos[i][1], d20_value(count, i), count, i == n - 1, pxPerMm, col, scrW, scrH);
 }
 
 #ifdef DICE_TEST

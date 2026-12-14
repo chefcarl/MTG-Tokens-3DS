@@ -69,6 +69,26 @@ int main(void)
     art_load(&db, "/tmp/t_art.tsv");                        // the saved choice comes back
     CHECK(db.items[0].art == 1 && strcmp(db.items[0].key, "k1b") == 0);
 
+    // deck edits made on the 3DS
+    {
+        f = fopen("/tmp/t_decks2.tsv", "w");
+        fputs("#MTGDECKS\t1\nMine\t1\nOther\t2,3\n", f);
+        fclose(f);
+        Deck *dk;
+        int n = decks_load(&dk, "/tmp/t_decks2.tsv", &db);
+        CHECK(n == 2 && deck_has(&dk[0], 0) && !deck_has(&dk[0], 2));
+        CHECK(deck_toggle(&dk[0], 2) && deck_has(&dk[0], 2));     // add Treasure
+        CHECK(!deck_toggle(&dk[1], 1) && !deck_has(&dk[1], 1));   // take Spirit out
+        remove("/tmp/t_edits.tsv");
+        CHECK(deck_edits_save(dk, n, &db, "/tmp/t_edits.tsv"));
+        decks_free(dk, n);
+        n = decks_load(&dk, "/tmp/t_decks2.tsv", &db);
+        CHECK(!deck_has(&dk[0], 2) && deck_has(&dk[1], 1));       // fresh from the build
+        deck_edits_load(dk, n, &db, "/tmp/t_edits.tsv");
+        CHECK(deck_has(&dk[0], 2) && !deck_has(&dk[1], 1) && deck_has(&dk[1], 2));
+        decks_free(dk, n);
+    }
+
     Deck *decks;
     int n = decks_load(&decks, "/tmp/t_decks.tsv", &db);
     CHECK(n == 2 && decks[1].count == 0);                   // a deck with no tokens still loads

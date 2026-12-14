@@ -31,10 +31,11 @@ void dice_d20_count(int screen, int count, bool enabled);
 // already set to the card, origin at its center). frameW/H: the frame size.
 void dice_draw_d6s(int counters, const char *colors, const CardPlace *place,
                    float frameW, float frameH);
-// Draws a d20 showing `count` (capped at 20, with a "x23" tag above 20) at
-// (cx, cy) in portrait coordinates. pxPerMm: this screen's card scale.
-void dice_draw_d20(int screen, float cx, float cy, int count, float pxPerMm,
-                   const char *colors, float scrW, float scrH);
+// Draws the d20s for a pile of `count` copies: one die per 20 (23 = a 20 and a 3),
+// up to 3, at pos[0], pos[1]... (portrait coordinates). Past 60 the last die
+// gets a "x65" tag. pxPerMm: this screen's card scale.
+void dice_draw_d20s(int screen, const float (*pos)[2], int npos, int count, float pxPerMm,
+                    const char *colors, float scrW, float scrH);
 
 // Provided by main.c: centered text (bold) at the current view.
 void ui_dice_number(float cx, float cy, float scale, uint32_t color, const char *str);

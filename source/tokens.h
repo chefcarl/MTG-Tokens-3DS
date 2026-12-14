@@ -41,6 +41,9 @@ typedef struct {
     char name[48];
     int *tokens;
     int count;
+    int cap;
+    int *orig;           // as built (decks.tsv), to save only your changes
+    int origCount;
 } Deck;
 
 bool tokendb_load(TokenDB *db, const char *path);
@@ -59,6 +62,12 @@ int token_print_count(const Token *t);
 int decks_load(Deck **out, const char *path, const TokenDB *db);
 void decks_free(Deck *decks, int count);
 bool deck_has(const Deck *d, int tokenIdx);
+// Adds the token to the deck, or takes it out if it's already there.
+// Returns true if it's in the deck afterwards.
+bool deck_toggle(Deck *d, int tokenIdx);
+// Your additions/removals, kept on the SD card ("+"/"-", deck name, token).
+void deck_edits_load(Deck *decks, int count, const TokenDB *db, const char *path);
+bool deck_edits_save(const Deck *decks, int count, const TokenDB *db, const char *path);
 void tokendb_free(TokenDB *db);
 
 // Search rule: the token's name starts with the query (case-insensitive).
