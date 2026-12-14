@@ -71,7 +71,9 @@ one, the cards underneath peek out around the top card.
 
 A short swipe springs back and does nothing. In dice mode the dice take the token's
 colors, are true to size (a 16 mm d6 and a 20 mm d20 against a 63 x 88 mm card) and
-roll whenever their number changes. Each d20 counts up to 20 copies; a bigger
+roll in place whenever their number changes. Dice never overlap, not even mid-roll:
+the d20s sit in a row across the top of the card, the d6s in a 2 x 2 grid below
+(up to 24 counters shown as dice; the grey bar always has the total). Each d20 counts up to 20 copies; a bigger
 pile gets another d20 (23 copies = a 20 and a 3), up to three per screen.
 
 **Token menu**

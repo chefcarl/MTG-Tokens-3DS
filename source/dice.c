@@ -17,7 +17,8 @@
 #define FRAME_H_UNITS 240.0f            // the card frame is 172 x 240 units (63 x 88 mm)
 #define DIE  (FRAME_H_UNITS * DIE_MM / CARD_MM_H)   // d6 edge in frame units (~43.6)
 #define ROLL_FRAMES 36
-#define PERSP 0.1f                      // how much a die's sides show off-center
+#define PERSP 0.0f                      // no perspective: it would widen dice near the edges
+#define D6_MAX 4                        // 2 x 2 on the card (24 counters)
 
 // ---------------------------------------------------------------------------
 // 3x3 matrices (row-major) and vectors
@@ -238,24 +239,29 @@ static float roll_lift(float t)
     return t < 0.62f ? 1 - (t / 0.62f) * (t / 0.62f) : 0.16f * sinf((float)M_PI * (t - 0.62f) / 0.38f);
 }
 
+#ifdef DICE_TEST
+int dice_test_cur;
+#endif
 static void draw_die(float cx, float cy, int val, float yaw, int idx, DiceColor col,
                      float cardAng, float nx, float ny)
 {
+#ifdef DICE_TEST
+    dice_test_cur = idx;
+#endif
     float lift = 0, alpha = 1, ox = 0, oy = 0;
     M3 M = m3_mul(rz(yaw), faceUp[val]);
     if (d6Roll.on && d6Roll.idx == idx) {
         float t = d6Roll.t, e = 1 - (1 - t) * (1 - t) * (1 - t);
         M = m3_mul(rz(yaw), m3_mul(m3_axis(d6Roll.axis, d6Roll.spin * (1 - e)), faceUp[val]));
-        lift = roll_lift(t);
-        ox = -14 * lift; oy = -18 * lift;
+        lift = roll_lift(t);              // only softens the shadow: the die tumbles in place
         if (d6Roll.isNew) alpha = t * 5 > 1 ? 1 : t * 5;
     }
     M3 W = m3_mul(rz(cardAng), M), back = rz(-cardAng);
-    float h = DIE / 2 * (1 + 0.35f * lift);
+    float h = DIE / 2;
     #define PROJ(v, out) do { V3 q_ = v_scale(m3_ap(W, v), h); q_.x += nx * q_.z * PERSP * 2; q_.y += ny * q_.z * PERSP * 2; \
         V3 p_ = m3_ap(back, q_); (out)[0] = cx + ox + p_.x; (out)[1] = cy + oy + p_.y; } while (0)
 
-    soft_shadow(cx + 5 + 6 * lift, cy + 6 + 8 * lift, DIE * 0.72f * (1 + 0.4f * lift), (0.42f - 0.22f * lift) * alpha);
+    soft_shadow(cx + 3, cy + 4, DIE * 0.66f, (0.42f - 0.22f * lift) * alpha);
 
     float corners[8][2];
     int k = 0;
@@ -301,14 +307,15 @@ void dice_draw_d6s(int counters, const char *colors, const CardPlace *place, flo
     if (!tablesReady) init_tables();
     DiceColor col = dice_color(colors);
     float ang = place->angle * (float)M_PI / 180;
-    float step = DIE * 1.12f;
-    for (int i = 0, left = counters; left > 0; i++, left -= 6) {
-        int v = left > 6 ? 6 : left, row = i / 3, colI = i % 3;
-        float jx = (layer_rand(i + 40, 0) * 2 - 1) * 7, jy = (layer_rand(i + 40, 0.37f) * 2 - 1) * 5,
-              ja = (layer_rand(i + 40, 0.71f) * 2 - 1) * 4;
-        // frame coordinates relative to the card center
-        float lx = frameW / 2 - 14 - DIE * 0.55f - colI * step + jx * 0.5f;
-        float ly = frameH / 2 - 40 - DIE * 0.5f - row * step + jy * 0.5f;
+    // A 2 x 2 grid (frame units from the card's center), spaced so that two dice
+    // never touch, even mid-tumble: a tumbling cube stays inside a circle of
+    // radius 0.866 x its edge. The first die sits lower right, above the P/T.
+    static const float GRID[D6_MAX][2] = { { 49, 62 }, { -28, 62 }, { 49, -16 }, { -28, -16 } };
+    (void)frameW; (void)frameH;
+    for (int i = 0, left = counters; left > 0 && i < D6_MAX; i++, left -= 6) {
+        int v = left > 6 ? 6 : left;
+        float ja = (layer_rand(i + 40, 0.71f) * 2 - 1) * 4;
+        float lx = GRID[i][0], ly = GRID[i][1];
         // where that is on the screen, for the perspective
         float sx = place->cx + (lx * cosf(ang) - ly * sinf(ang)) * place->unit;
         float sy = place->cy + (lx * sinf(ang) + ly * cosf(ang)) * place->unit;
@@ -377,6 +384,9 @@ static void init_tables(void)
 static void draw_one_d20(int screen, int die, float cx, float cy, int val, int count, bool last,
                          float pxPerMm, DiceColor col, float scrW, float scrH)
 {
+#ifdef DICE_TEST
+    dice_test_cur = 100 + die;
+#endif
     Roll *r = &d20Roll[screen][die];
     float alpha = r->on && r->isNew ? (r->t * 5 > 1 ? 1 : r->t * 5) : 1;
     M3 M = m3_mul(rz(0.12f), icoRest[val]);
@@ -384,15 +394,14 @@ static void draw_one_d20(int screen, int die, float cx, float cy, int val, int c
     if (r->on) {
         float e = 1 - (1 - r->t) * (1 - r->t) * (1 - r->t);
         M = m3_mul(rz(0.12f), m3_mul(m3_axis(r->axis, r->spin * (1 - e)), icoRest[val]));
-        lift = roll_lift(r->t);
-        ox = d20Drift[screen][die] * lift; oy = -22 * lift;
+        lift = roll_lift(r->t);          // tumbles in place; only the shadow changes
     }
-    float k = D20_MM / 2 * pxPerMm / icoR * (1 + 0.3f * lift);
+    float k = D20_MM / 2 * pxPerMm / icoR;
     float nx = cx / scrW * 2 - 1, ny = cy / scrH * 2 - 1;
     #define PROJ(v, out) do { V3 q_ = v_scale(m3_ap(M, v), k); q_.x += nx * q_.z * PERSP * 2; q_.y += ny * q_.z * PERSP * 2; \
         (out)[0] = cx + ox + q_.x; (out)[1] = cy + oy + q_.y; } while (0)
 
-    soft_shadow(cx + 6 + 8 * lift, cy + 8 + 10 * lift, icoR * k * 1.05f * (1 + 0.4f * lift), (0.45f - 0.22f * lift) * alpha);
+    soft_shadow(cx + 3, cy + 4, icoR * k * 0.85f, (0.45f - 0.22f * lift) * alpha);
 
     // visible faces, back to front
     int order[20], n = 0;

@@ -756,7 +756,15 @@ static float layer_rand(int i, float off)
     return x - floorf(x);
 }
 
+// moving = a pile in motion: no dice on it (dice only ride on cards at rest,
+// so a sliding card never carries its dice across other dice)
+static void draw_pile_fx(int tokenIdx, float cx, float cy, float scale, float angle, int n, bool moving);
 static void draw_pile(int tokenIdx, float cx, float cy, float scale, float angle, int n)
+{
+    draw_pile_fx(tokenIdx, cx, cy, scale, angle, n, false);
+}
+
+static void draw_pile_fx(int tokenIdx, float cx, float cy, float scale, float angle, int n, bool moving)
 {
     if (n <= 0) return;
     int under = n - 1, from = under > PILE_SHOW ? under - PILE_SHOW : 0;
@@ -770,7 +778,9 @@ static void draw_pile(int tokenIdx, float cx, float cy, float scale, float angle
         CardFx fx = { 1, 0, false, d > 0.32f ? 0.32f : d, true, false };
         draw_card_fx(tokenIdx, cx + x * cs - y * sn, cy + x * sn + y * cs, scale, angle + da, &fx);
     }
-    draw_card(tokenIdx, cx, cy, scale, angle);
+    CardFx top = FX_PLAIN;
+    top.overlay = !moving;
+    draw_card_fx(tokenIdx, cx, cy, scale, angle, &top);
 }
 
 // Death: the card darkens to black and shudders, then shrinks, tips over and
@@ -808,11 +818,11 @@ static void draw_dying_card(int tokenIdx, float cx, float cy, int left, float sc
     }
 }
 
-// Where the d20s sit (one per 20 copies): the first at the card's top right
-// (bottom screen) / in the empty corner beside the turned card (top screen),
-// the next ones just below it.
-static const float D20_BOT_POS[3][2] = { { 190, 44 }, { 190, 112 }, { 190, 180 } };
-static const float D20_TOP_POS[3][2] = { { 201, 66 }, { 207, 140 }, { 150, 54 } };
+// Where the d20s sit (one per 20 copies): a row across the top of the card
+// (bottom screen); the empty corners beside the turned card (top screen).
+// Spaced so no two dice ever touch, d6s included, even while rolling.
+static const float D20_BOT_POS[3][2] = { { 190, 44 }, { 120, 44 }, { 50, 44 } };
+static const float D20_TOP_POS[3][2] = { { 201, 66 }, { 38, 335 }, { 40, 62 } };
 
 static float ease_out(float p) { return 1.0f - (1.0f - p) * (1.0f - p) * (1.0f - p); }
 
@@ -850,7 +860,7 @@ static void draw_spawning_card(int tokenIdx, float cx, float cy)
     float b = 1.0f + c3 * powf(k - 1.0f, 3) + c1 * powf(k - 1.0f, 2);
     float alpha = k * 2.0f > 1.0f ? 1.0f : k * 2.0f;
     float jolt = k > 0.8f ? (1.0f - k) / 0.2f * 2.5f : 0.0f;
-    CardFx fx = { alpha, (1.0f - k) * 0.9f, false, 0, false, true };
+    CardFx fx = { alpha, (1.0f - k) * 0.9f, false, 0, false, false };   // no dice while it's summoned
     draw_card_fx(tokenIdx, cx + jolt * sinf(spawnAnim * 3.1f), cy - 10.0f * (1.0f - k),
                  (0.12f + 0.88f * b) * FIT, 8.0f * (1.0f - k), &fx);
 }
@@ -961,7 +971,7 @@ static void draw_top_play(void)
         if (animating) {
             float q = anim_q();
             float off = -top_side() * 250.0f * (1.0f - q);
-            draw_pile(cur.token, TAP_CX + off, TAP_CY, TAP_SCALE, TAP_ANGLE * q, untapping ? animCount : 1);
+            draw_pile_fx(cur.token, TAP_CX + off, TAP_CY, TAP_SCALE, TAP_ANGLE * q, untapping ? animCount : 1, true);
         }
         if (tapRemoveAnim > 0) draw_dying_card(cur.token, TAP_CX, TAP_CY, tapRemoveAnim, TAP_SCALE, TAP_ANGLE);
         if (deathAnim > 0) draw_dying_card(cur.token, TAP_CX, TAP_CY, deathAnim, TAP_SCALE, TAP_ANGLE);
@@ -1267,11 +1277,11 @@ static void draw_play(void)
     }
     if (spawning) draw_spawning_card(cur.token, cx, CARD_CY);
     if (removeAnim > 0) draw_dying_card(cur.token, cx, CARD_CY, removeAnim, FIT, 0);
-    if (tdrag > 0) draw_card(cur.token, cx + top_side() * 260.0f * tdrag, CARD_CY, FIT, 0);
+    if (tdrag > 0) draw_pile_fx(cur.token, cx + top_side() * 260.0f * tdrag, CARD_CY, FIT, 0, 1, true);
     if (animating) {
         // Tapping: the copy slides off toward the top screen.
         // Untapping: the copies slide in from the top screen's side to the middle.
-        draw_pile(cur.token, cx + top_side() * 260.0f * anim_q(), CARD_CY, FIT, 0, untapping ? animCount : 1);
+        draw_pile_fx(cur.token, cx + top_side() * 260.0f * anim_q(), CARD_CY, FIT, 0, untapping ? animCount : 1, true);
     } else if (cur.tapped > 0) {
         // an untap swipe: a tapped copy slides in under the finger
         float p = 0;
@@ -1279,7 +1289,7 @@ static void draw_play(void)
             p = fminf(1.0f, fabsf((float)(swipe.x - swipe.x0)) / SWIPE_FULL);
         else if (swipeBack.on && !swipeBack.tap)
             p = swipeBack.p;
-        if (p > 0) draw_card(cur.token, cx + top_side() * 260.0f * (1 - p), CARD_CY, FIT, 0);
+        if (p > 0) draw_pile_fx(cur.token, cx + top_side() * 260.0f * (1 - p), CARD_CY, FIT, 0, 1, true);
     }
     // d20: top right of the card
     if (diceMode)
