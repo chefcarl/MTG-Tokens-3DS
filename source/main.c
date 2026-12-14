@@ -146,6 +146,12 @@ static SwipeBack swipeBack;   // springing back after a short swipe
 static bool artOpen;
 static int artTi = -1, artSel, artScroll;
 #define ART_ROWS 8
+#define ART_MAX 256
+// Is each printing's art on the SD card? Checking the SD card is slow on the
+// 3DS, so each printing is checked once (at most 2 checks per frame) and
+// remembered: -1 not checked yet, 0 no, 1 yes.
+static signed char artSaved[ART_MAX];
+static int artChecks;              // checks left this frame
 
 // handwriting search
 static bool writeOpen;
@@ -494,6 +500,17 @@ static int shown_token(void)
     return in_play() ? cur.token : -1;
 }
 
+// Saved state of printing i of the art picker's token: 1 yes, 0 no, -1 not known yet.
+static int art_saved(int i)
+{
+    if (i < 0 || i >= ART_MAX) return 0;
+    if (artSaved[i] < 0 && artChecks > 0) {
+        artChecks--;
+        artSaved[i] = dl_key_saved(token_print(&db, &db.items[artTi], i)->key) ? 1 : 0;
+    }
+    return artSaved[i];
+}
+
 // ---------------------------------------------------------------------------
 // Image loading (called right after C3D_FrameBegin so the GPU is idle)
 // ---------------------------------------------------------------------------
@@ -503,7 +520,8 @@ static void load_preview(void)
     if (!artOpen || artTi < 0) return;
     const Token *t = &db.items[artTi];
     const Print *pr = token_print(&db, t, artSel);
-    if (dl_key_saved(pr->key)) return;          // the full art is shown instead
+    int saved = art_saved(artSel);
+    if (saved != 0) return;                     // saved: the full art is shown instead (or not known yet)
     int tag = artTi * 256 + artSel;
     if (tag != prevTag) {
         prevTag = tag;
@@ -545,8 +563,10 @@ static void update_image(void)
         key = artOpen && want == artTi ? token_print(&db, t, artSel)->key : t->key;
     }
     // a download just finished for the art on screen: load it now
-    for (int done; (done = dl_take_finished()) >= 0; )
+    for (int done; (done = dl_take_finished()) >= 0; ) {
         if (done == want && !haveImg) sheetKey[0] = '\0';
+        if (artOpen && done == artTi && db.items[done].art < ART_MAX) artSaved[db.items[done].art] = -1;   // check again
+    }
     if (strcmp(key, wantKey) != 0) { snprintf(wantKey, sizeof(wantKey), "%s", key); stableFrames = 0; }
     else stableFrames++;
     load_preview();
@@ -853,7 +873,7 @@ static void draw_top_art(void)
     const Token *t = &db.items[artTi];
     const Print *pr = token_print(&db, t, artSel);
     int n = token_print_count(t);
-    bool saved = dl_key_saved(pr->key);
+    bool saved = art_saved(artSel) == 1;
     if (saved || !havePrev) {
         draw_card(artTi, TOP_W / 2, 150, 0.88f, 0);   // full art if loaded, else the frame
     } else {
@@ -1116,7 +1136,7 @@ static void draw_art_menu(void)
         draw_textf(10, y + 6, 0.5f, CLR_TEXT, "%d", i + 1);
         draw_textf(38, y + 6, 0.47f, CLR_TEXT, "%s%s%s", pr->set, pr->year[0] ? " \xC2\xB7 " : "", pr->year);
         if (t->art == i) draw_text_right(BOT_W - 12, y + 7, 0.42f, CLR_ACCENT, "In use");
-        else if (dl_key_saved(pr->key)) draw_text_right(BOT_W - 12, y + 7, 0.42f, CLR_DIM, "Saved");
+        else if (art_saved(i) == 1) draw_text_right(BOT_W - 12, y + 7, 0.42f, CLR_DIM, "Saved");
     }
     C2D_DrawRectSolid(4, DLBAR_Y, 0.5f, BOT_W - 8, DLBAR_H, CLR_PANEL);
     draw_text(10, DLBAR_Y + 5, 0.4f, CLR_DIM, "Only the art you choose is downloaded");
@@ -1288,6 +1308,7 @@ static void open_art(void)
     artSel = db.items[artTi].art;
     artScroll = artSel - ART_ROWS + 1 > 0 ? artSel - ART_ROWS + 1 : 0;
     prevTag = -1;
+    memset(artSaved, -1, sizeof(artSaved));
 }
 
 static void move_art(int d)
@@ -1657,6 +1678,7 @@ int main(void)
 
             C2D_TextBufClear(textBuf);
             C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+            artChecks = 2;
             update_image();
 
             C2D_TargetClear(top, CLR_BG);
